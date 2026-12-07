@@ -476,7 +476,10 @@
     <div class="divider"></div>
 
     <div class="field-block">
-      <div class="field-label-row"><span class="field-label">Topic generation</span></div>
+      <div class="field-label-row">
+        <span class="field-label">Topic generation</span>
+        <button type="button" class="btn-ghost" id="testApiBtn" style="padding:0;font-size:12px;text-decoration:none;color:var(--teal);font-weight:600;">Test key</button>
+      </div>
       <div class="api-row">
         <div class="dropdown" id="providerDropdown">
           <button class="dropdown-toggle" id="providerToggle" type="button" aria-haspopup="listbox">
@@ -485,9 +488,10 @@
           </button>
           <ul class="dropdown-menu align-left" id="providerMenu" role="listbox"></ul>
         </div>
-        <input class="text-input" type="password" id="apiKeyInput" placeholder="API key">
+        <input class="text-input" type="password" id="apiKeyInput" placeholder="Paste Groq (gsk_...) or Gemini (AIza...) key" autocomplete="off" spellcheck="false">
       </div>
-      <p class="hint">Stored only in this browser. Groq is fast and works directly from here — get a free key at console.groq.com. Gemini is available too, we'll revisit getting that working later.</p>
+      <div id="apiTestStatus" class="hint" style="display:none;margin-top:8px;font-weight:600;"></div>
+      <p class="hint">Stored only in this browser. Both <strong>Groq</strong> (console.groq.com) and <strong>Google Gemini</strong> (aistudio.google.com/apikey) work directly in-browser and auto-select an available model on your account.</p>
     </div>
 
     <div class="divider"></div>
@@ -544,8 +548,8 @@
   ];
 
   var PROVIDERS = [
-    {id:"gemini", label:"Gemini", sub:"Works in-browser"},
-    {id:"groq", label:"Groq", sub:"Needs a server proxy"}
+    {id:"groq", label:"Groq", sub:"Works in-browser (gsk_...)"},
+    {id:"gemini", label:"Gemini", sub:"Works in-browser (AIza...)"}
   ];
 
   var RING_CIRC = 2 * Math.PI * 90; // ~565.48
@@ -617,7 +621,7 @@
     "speakingTopicLabel","speakingPhaseLabel","speakingRingProgress","speakingTimeText","recIndicator","recIndicatorText",
     "saveTopicBtn","stopRecordingBtn","endSpeakingBtn",
     "settingsBtn","settingsOverlay","speechSlider","speechValueLabel","researchSlider","researchValueLabel",
-    "muteCheckbox","apiKeyInput","settingsDoneBtn",
+    "muteCheckbox","apiKeyInput","testApiBtn","apiTestStatus","settingsDoneBtn",
     "historyBtn","historyOverlay","historyCloseBtn","histList",
     "categoryDropdown","categoryToggle","categoryToggleLabel","categoryMenu",
     "providerDropdown","providerToggle","providerToggleLabel","providerMenu"
@@ -786,9 +790,46 @@
   }
 
   // ---------- Topic generation ----------
+  var GROQ_PREFERRED = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3-32b",
+    "qwen/qwen3.8-27b",
+    "gemma2-9b-it",
+    "llama3-70b-8192",
+    "llama3-8b-8192"
+  ];
+
+  var GEMINI_PREFERRED = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-1.5-flash"
+  ];
+
+  var modelCache = { groq: {}, gemini: {} };
+
+  function detectProviderFromKey(rawKey){
+    var k = (rawKey || "").trim();
+    if(/^AIza[0-9A-Za-z_-]{16,}/.test(k)) return "gemini";
+    if(/^gsk_[0-9A-Za-z_-]{16,}/.test(k)) return "groq";
+    return null;
+  }
+
   function buildPrompt(categoryLabelText, recent){
     var avoid = recent.length ? (" Avoid repeating any of these recently used topics: " + recent.join("; ") + ".") : "";
-    return "Generate ONE short, intriguing topic phrase (2 to 6 words, title case, no punctuation, no quotes, no explanation) " +
+    return "Generate ONE short, intriguing topic phrase (2 to 6 words, Title Case, no punctuation, no quotes, no explanation) " +
       "for a person practicing impromptu researched speaking. Category: " + categoryLabelText + ". " +
       "The phrase should be concrete and thought-provoking enough to research for a few minutes and then talk about for one minute, " +
       "in the spirit of phrases like 'Costly Signaling', 'The Ostrich Effect', or 'Junk Drawer'." + avoid +
@@ -797,62 +838,236 @@
 
   function cleanTopic(text){
     if(!text) return "";
-    var t = text.trim();
-    t = t.replace(/^["'“”‘’]+|["'“”‘’]+$/g, "");
-    t = t.replace(/\.$/, "");
-    t = t.split("\n")[0].trim();
-    if(t.length > 60) t = t.slice(0,60);
+    var t = String(text)
+      .replace(/<think>[\s\S]*?<\/think>/gi, " ")
+      .replace(/<think>[\s\S]*$/gi, " ")
+      .trim();
+    var lines = t.split(/\r?\n/).map(function(l){ return l.trim(); }).filter(Boolean);
+    t = lines.length ? lines[lines.length - 1] : "";
+    t = t.replace(/^(topic|phrase|answer)\s*:\s*/i, "");
+    t = t.replace(/^[-*•\d.)\s]+/, "");
+    t = t.replace(/^\*\*|\*\*$/g, "");
+    t = t.replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "");
+    t = t.replace(/[.!?]+$/, "").trim();
+    if(t.length > 60){
+      t = t.slice(0, 60).replace(/\s+\S*$/, "").trim() || t.slice(0, 60);
+    }
     return t;
   }
 
-  async function generateTopic(){
-    if(!state.apiKey){
-      throw new Error("Add an API key in Settings to generate topics.");
-    }
-    var prompt = buildPrompt(categoryLabel(state.category), state.recentTopics.slice(-8));
+  function parseApiErrorMessage(rawText, status){
+    if(!rawText) return "HTTP " + status;
+    try{
+      var parsed = JSON.parse(rawText);
+      if(parsed && parsed.error && parsed.error.message) return parsed.error.message;
+    }catch(e){ /* plain text */ }
+    return rawText.slice(0, 160);
+  }
 
-    if(state.provider === "gemini"){
-      var url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + encodeURIComponent(state.apiKey);
+  async function resolveGroqModels(apiKey){
+    if(modelCache.groq[apiKey] && modelCache.groq[apiKey].length){
+      return modelCache.groq[apiKey];
+    }
+    var discovered = [];
+    try{
+      var res = await fetch("https://api.groq.com/openai/v1/models", {
+        method: "GET",
+        headers: { "Authorization": "Bearer " + apiKey }
+      });
+      if(res.status === 401 || res.status === 403){
+        var authBody = await res.text().catch(function(){ return ""; });
+        throw new Error("Invalid Groq API key (" + res.status + "): " + parseApiErrorMessage(authBody, res.status));
+      }
+      if(res.ok){
+        var body = await res.json();
+        var list = (body && body.data) || [];
+        discovered = list
+          .filter(function(m){ return m && m.id && m.active !== false; })
+          .map(function(m){ return m.id; })
+          .filter(function(id){
+            return !/whisper|tts|playai|guard|safeguard|embed|orpheus|allam/i.test(id);
+          });
+      }
+    }catch(err){
+      if(err && /^Invalid Groq API key/.test(err.message)) throw err;
+    }
+
+    var ordered = [];
+    if(discovered.length){
+      GROQ_PREFERRED.forEach(function(pref){
+        if(discovered.indexOf(pref) !== -1 && ordered.indexOf(pref) === -1) ordered.push(pref);
+      });
+      discovered.forEach(function(id){
+        if(ordered.indexOf(id) === -1) ordered.push(id);
+      });
+    } else {
+      ordered = GROQ_PREFERRED.slice();
+    }
+    modelCache.groq[apiKey] = ordered;
+    return ordered;
+  }
+
+  async function resolveGeminiModels(apiKey){
+    if(modelCache.gemini[apiKey] && modelCache.gemini[apiKey].length){
+      return modelCache.gemini[apiKey];
+    }
+    var discovered = [];
+    try{
+      var res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey));
+      if(res.status === 400 || res.status === 401 || res.status === 403){
+        var authBody = await res.text().catch(function(){ return ""; });
+        if(/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(authBody) || res.status === 401){
+          throw new Error("Invalid Gemini API key: " + parseApiErrorMessage(authBody, res.status));
+        }
+      }
+      if(res.ok){
+        var body = await res.json();
+        var list = (body && body.models) || [];
+        discovered = list
+          .filter(function(m){
+            var methods = (m && m.supportedGenerationMethods) || [];
+            return m && m.name && methods.indexOf("generateContent") !== -1;
+          })
+          .map(function(m){ return m.name.replace(/^models\//, ""); })
+          .filter(function(id){
+            return /^gemini/i.test(id) && !/tts|image|imagen|veo|embedding|aqa|robotics|computer-use|audio|bisheng/i.test(id);
+          });
+      }
+    }catch(err){
+      if(err && /^Invalid Gemini API key/.test(err.message)) throw err;
+    }
+
+    var ordered = [];
+    if(discovered.length){
+      GEMINI_PREFERRED.forEach(function(pref){
+        if(discovered.indexOf(pref) !== -1 && ordered.indexOf(pref) === -1) ordered.push(pref);
+      });
+      discovered.forEach(function(id){
+        if(/flash/i.test(id) && ordered.indexOf(id) === -1) ordered.push(id);
+      });
+      discovered.forEach(function(id){
+        if(ordered.indexOf(id) === -1) ordered.push(id);
+      });
+    } else {
+      ordered = GEMINI_PREFERRED.slice();
+    }
+    modelCache.gemini[apiKey] = ordered;
+    return ordered;
+  }
+
+  async function generateWithGroq(apiKey, prompt){
+    var candidates = await resolveGroqModels(apiKey);
+    var lastError = "No accessible Groq chat model succeeded.";
+    var limit = Math.min(candidates.length, 6);
+
+    for(var i = 0; i < limit; i++){
+      var modelId = candidates[i];
+      var res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + apiKey
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [
+            { role: "system", content: "Output only one short 2-to-6-word topic phrase in Title Case. No quotes, no punctuation, no explanation." },
+            { role: "user", content: prompt }
+          ],
+          temperature: 1.0,
+          max_tokens: 256
+        })
+      });
+
+      if(!res.ok){
+        var errText = await res.text().catch(function(){ return ""; });
+        var msg = parseApiErrorMessage(errText, res.status);
+        if(res.status === 401){
+          throw new Error("Invalid Groq API key: " + msg);
+        }
+        lastError = "Groq (" + modelId + ", " + res.status + "): " + msg;
+        continue;
+      }
+
+      var data = await res.json();
+      var content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      var topic = cleanTopic(content);
+      if(topic){
+        modelCache.groq[apiKey] = [modelId].concat(candidates.filter(function(m){ return m !== modelId; }));
+        return { topic: topic, model: modelId, provider: "groq" };
+      }
+      lastError = "Groq (" + modelId + ") returned an empty response.";
+    }
+    throw new Error(lastError);
+  }
+
+  async function generateWithGemini(apiKey, prompt){
+    var candidates = await resolveGeminiModels(apiKey);
+    var lastError = "No accessible Gemini model succeeded.";
+    var limit = Math.min(candidates.length, 6);
+
+    for(var i = 0; i < limit; i++){
+      var modelId = candidates[i];
+      var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modelId) + ":generateContent?key=" + encodeURIComponent(apiKey);
       var res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 1.05, maxOutputTokens: 24 }
+          generationConfig: { temperature: 1.0, maxOutputTokens: 300 }
         })
       });
+
       if(!res.ok){
-        var errText = await res.text().catch(function(){return "";});
-        throw new Error("Gemini request failed (" + res.status + "). " + errText.slice(0,140));
+        var errText = await res.text().catch(function(){ return ""; });
+        var msg = parseApiErrorMessage(errText, res.status);
+        if(res.status === 401 || /API_KEY_INVALID|API key not valid/i.test(errText)){
+          throw new Error("Invalid Gemini API key: " + msg);
+        }
+        lastError = "Gemini (" + modelId + ", " + res.status + "): " + msg;
+        continue;
       }
+
       var data = await res.json();
-      var text = data.candidates && data.candidates[0] && data.candidates[0].content &&
-                 data.candidates[0].content.parts && data.candidates[0].content.parts[0] &&
-                 data.candidates[0].content.parts[0].text;
-      return cleanTopic(text);
-    } else {
-      // Groq: their API does not send CORS headers for browser-origin requests,
-      // so this will fail with a network error unless routed through a small server proxy.
-      var res2 = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + state.apiKey
-        },
-        body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
-          messages: [{ role: "user", content: prompt }],
-          temperature: 1.05,
-          max_tokens: 24
-        })
-      });
-      if(!res2.ok){
-        var errText2 = await res2.text().catch(function(){return "";});
-        throw new Error("Groq request failed (" + res2.status + "). " + errText2.slice(0,140));
+      var parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+      var visibleText = parts
+        .filter(function(p){ return !p.thought && typeof p.text === "string"; })
+        .map(function(p){ return p.text; })
+        .join(" ");
+      if(!visibleText && parts[0] && typeof parts[0].text === "string"){
+        visibleText = parts[0].text;
       }
-      var data2 = await res2.json();
-      return cleanTopic(data2.choices && data2.choices[0] && data2.choices[0].message && data2.choices[0].message.content);
+      var topic = cleanTopic(visibleText);
+      if(topic){
+        modelCache.gemini[apiKey] = [modelId].concat(candidates.filter(function(m){ return m !== modelId; }));
+        return { topic: topic, model: modelId, provider: "gemini" };
+      }
+      lastError = "Gemini (" + modelId + ") returned an empty response.";
     }
+    throw new Error(lastError);
+  }
+
+  async function generateTopicWithMeta(){
+    var key = (state.apiKey || "").trim();
+    if(!key){
+      throw new Error("Add a Groq or Gemini API key in Settings (⚙) to generate topics.");
+    }
+    var detected = detectProviderFromKey(key);
+    if(detected && detected !== state.provider){
+      state.provider = detected;
+      saveSettings();
+      refreshDropdownLabels();
+    }
+    var prompt = buildPrompt(categoryLabel(state.category), state.recentTopics.slice(-8));
+    if(state.provider === "gemini"){
+      return await generateWithGemini(key, prompt);
+    }
+    return await generateWithGroq(key, prompt);
+  }
+
+  async function generateTopic(){
+    var result = await generateTopicWithMeta();
+    return result.topic;
   }
 
   // ---------- Spin flow ----------
@@ -1084,6 +1299,19 @@
   }
 
   // ---------- Settings ----------
+  function hideApiTestStatus(){
+    if(el.apiTestStatus){
+      el.apiTestStatus.style.display = "none";
+      el.apiTestStatus.textContent = "";
+    }
+  }
+  function showApiTestStatus(msg, isError){
+    if(!el.apiTestStatus) return;
+    el.apiTestStatus.style.display = "block";
+    el.apiTestStatus.style.color = isError ? "var(--danger)" : "var(--teal)";
+    el.apiTestStatus.textContent = msg;
+  }
+
   function openSettings(){
     el.speechSlider.value = state.speechMinutes;
     el.speechValueLabel.textContent = state.speechMinutes + " min";
@@ -1091,10 +1319,20 @@
     el.researchValueLabel.textContent = state.researchMinutes + " min";
     el.muteCheckbox.checked = state.muted;
     el.apiKeyInput.value = state.apiKey;
+    hideApiTestStatus();
     refreshDropdownLabels();
     el.settingsOverlay.classList.add("open");
   }
-  function closeSettings(){ el.settingsOverlay.classList.remove("open"); saveSettings(); }
+  function closeSettings(){
+    state.apiKey = (el.apiKeyInput.value || "").trim();
+    var detected = detectProviderFromKey(state.apiKey);
+    if(detected){
+      state.provider = detected;
+      refreshDropdownLabels();
+    }
+    el.settingsOverlay.classList.remove("open");
+    saveSettings();
+  }
 
   el.settingsBtn.addEventListener("click", openSettings);
   el.settingsDoneBtn.addEventListener("click", closeSettings);
@@ -1109,7 +1347,32 @@
     el.researchValueLabel.textContent = state.researchMinutes + " min";
   });
   el.muteCheckbox.addEventListener("change", function(){ state.muted = el.muteCheckbox.checked; });
-  el.apiKeyInput.addEventListener("input", function(){ state.apiKey = el.apiKeyInput.value; });
+  el.apiKeyInput.addEventListener("input", function(){
+    state.apiKey = (el.apiKeyInput.value || "").trim();
+    hideApiTestStatus();
+    var detected = detectProviderFromKey(state.apiKey);
+    if(detected && detected !== state.provider){
+      state.provider = detected;
+      refreshDropdownLabels();
+    }
+  });
+
+  if(el.testApiBtn){
+    el.testApiBtn.addEventListener("click", async function(){
+      state.apiKey = (el.apiKeyInput.value || "").trim();
+      saveSettings();
+      el.testApiBtn.disabled = true;
+      showApiTestStatus("Testing API key…", false);
+      try{
+        var res = await generateTopicWithMeta();
+        showApiTestStatus("✓ Connected to " + (res.provider === "gemini" ? "Gemini" : "Groq") + " (" + res.model + ") — sample: \"" + res.topic + "\"", false);
+      }catch(err){
+        showApiTestStatus("✕ " + ((err && err.message) || "Connection failed"), true);
+      }finally{
+        el.testApiBtn.disabled = false;
+      }
+    });
+  }
 
   // ---------- History sidebar ----------
   function renderHistory(){
